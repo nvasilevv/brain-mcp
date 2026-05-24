@@ -15,7 +15,7 @@ jobs:
 
     steps:
       - name: 🚚 Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: 📁 Create Deployment Directory
         uses: appleboy/ssh-action@v1.0.3
