@@ -1,0 +1,11 @@
+.cache/
+.claude/
+.env
+.git/
+.github/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+qdrant_snapshots/
+qdrant_storage/

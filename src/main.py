@@ -1,10 +1,11 @@
+import secrets
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import APIKeyHeader
 from mcp.server.sse import SseServerTransport
 
-from .config import settings
+from .config import settings, validate_runtime_settings
 from .mcp_server import mcp
 from . import qdrant_client as db
 
@@ -12,12 +13,13 @@ api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
 def require_api_key(key: str | None = Depends(api_key_header)) -> None:
-    if not key or key != settings.api_key:
+    if not key or not secrets.compare_digest(key, settings.api_key):
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_runtime_settings()
     db.ensure_collection()
     db.get_model()  # warm up the embedding model on startup
     yield

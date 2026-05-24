@@ -1,4 +1,6 @@
 .env
+.cache/
+.venv/
 qdrant_storage/
 qdrant_snapshots/
 __pycache__/

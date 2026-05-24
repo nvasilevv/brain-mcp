@@ -32,7 +32,7 @@ jobs:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          source: "docker-compose.yml,Dockerfile,requirements.txt,src"
+          source: "docker-compose.yml,Dockerfile,.dockerignore,requirements.txt,requirements.lock,src"
           target: "/root/brain-mcp/"
 
       - name: 🔑 Write .env File

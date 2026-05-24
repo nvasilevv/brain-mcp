@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import logging
 import os
 import time
 
@@ -19,6 +20,7 @@ ENCRYPTED_PREFIX = "%="
 ENCRYPTED_META_PREFIX = "/\\:"
 SYNC_PARAMS_ID = "_local/obsidian_livesync_sync_parameters"
 INDEX_TTL = 60  # seconds before path index is considered stale
+REQUEST_TIMEOUT = 10
 
 # Caches
 _pbkdf2salt_cache: bytes | None = None
@@ -26,6 +28,11 @@ _master_key_cache: bytes | None = None
 # path → (doc_id, children) index, populated on first list/read
 _path_index: dict[str, tuple[str, list]] | None = None
 _path_index_ts: float = 0.0
+logger = logging.getLogger(__name__)
+
+
+def _path_log_id(path: str) -> str:
+    return hashlib.sha256(path.encode("utf-8")).hexdigest()[:12]
 
 
 def _session() -> requests.Session:
@@ -36,6 +43,14 @@ def _session() -> requests.Session:
 
 def _base() -> str:
     return f"{settings.couchdb_url}/{settings.couchdb_db}"
+
+
+def _get(session: requests.Session, url: str, **kwargs) -> requests.Response:
+    return session.get(url, timeout=REQUEST_TIMEOUT, **kwargs)
+
+
+def _put(session: requests.Session, url: str, **kwargs) -> requests.Response:
+    return session.put(url, timeout=REQUEST_TIMEOUT, **kwargs)
 
 
 def _b64decode(s: str) -> bytes:
@@ -51,7 +66,7 @@ def _get_pbkdf2salt() -> bytes:
     global _pbkdf2salt_cache
     if _pbkdf2salt_cache is None:
         s = _session()
-        resp = s.get(f"{_base()}/{SYNC_PARAMS_ID}")
+        resp = _get(s, f"{_base()}/{SYNC_PARAMS_ID}")
         resp.raise_for_status()
         _pbkdf2salt_cache = _b64decode(resp.json()["pbkdf2salt"])
     return _pbkdf2salt_cache
@@ -72,7 +87,8 @@ def _get_master_key() -> bytes:
 
 def _decrypt(encrypted: str) -> str:
     """Decrypt a LiveSync HKDF-encrypted string (%=...). Uses cached master key."""
-    assert encrypted.startswith(ENCRYPTED_PREFIX), f"Unexpected prefix: {encrypted[:4]}"
+    if not encrypted.startswith(ENCRYPTED_PREFIX):
+        raise ValueError(f"Unexpected encrypted value prefix: {encrypted[:4]}")
     data = _b64decode(encrypted[len(ENCRYPTED_PREFIX):])
 
     iv = data[:IV_LENGTH]
@@ -110,7 +126,8 @@ def _decrypt_meta(path_field: str) -> dict:
     """Decrypt an encrypted path field (/\\:...) and return the full metadata dict.
     Contains: path, mtime, ctime, size, children (the real chunk IDs).
     """
-    assert path_field.startswith(ENCRYPTED_META_PREFIX)
+    if not path_field.startswith(ENCRYPTED_META_PREFIX):
+        raise ValueError("Unexpected encrypted metadata prefix")
     decrypted = _decrypt(path_field[len(ENCRYPTED_META_PREFIX):])
     try:
         return json.loads(decrypted)
@@ -133,7 +150,7 @@ def _build_path_index(refresh: bool = False) -> dict[str, tuple[str, list]]:
         return _path_index
 
     s = _session()
-    resp = s.get(f"{_base()}/_all_docs", params={"include_docs": "true"})
+    resp = _get(s, f"{_base()}/_all_docs", params={"include_docs": "true"})
     resp.raise_for_status()
 
     index: dict[str, tuple[str, list]] = {}
@@ -153,8 +170,8 @@ def _build_path_index(refresh: bool = False) -> dict[str, tuple[str, list]]:
             children = meta.get("children") or []
             if note_path:
                 index[note_path] = (doc_id, children)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Skipping unreadable Obsidian metadata document %s: %s", doc_id, exc)
 
     _path_index = index
     _path_index_ts = time.time()
@@ -184,7 +201,7 @@ def read_note(path: str) -> str:
     s = _session()
     parts = []
     for chunk_id in children:
-        chunk_resp = s.get(f"{_base()}/{requests.utils.quote(chunk_id, safe='')}")
+        chunk_resp = _get(s, f"{_base()}/{requests.utils.quote(chunk_id, safe='')}")
         chunk_resp.raise_for_status()
         chunk_data = chunk_resp.json().get("data", "")
         parts.append(_decrypt(chunk_data) if chunk_data.startswith(ENCRYPTED_PREFIX) else chunk_data)
@@ -212,7 +229,8 @@ def write_note(path: str, content: str) -> None:
             "data": encrypted_chunk,
             "e_": True,  # marks chunk as HKDF-encrypted for LiveSync
         }
-        s.put(
+        _put(
+            s,
             f"{_base()}/{requests.utils.quote(chunk_id, safe='')}",
             json=chunk_doc,
         ).raise_for_status()
@@ -222,14 +240,18 @@ def write_note(path: str, content: str) -> None:
     ctime = now
     if path in index:
         doc_id, _ = index[path]
-        existing_resp = s.get(f"{_base()}/{requests.utils.quote(doc_id, safe='')}")
+        existing_resp = _get(s, f"{_base()}/{requests.utils.quote(doc_id, safe='')}")
         existing_resp.raise_for_status()
         existing = existing_resp.json()
         try:
             old_meta = _decrypt_meta(existing.get("path", ""))
             ctime = old_meta.get("ctime", now)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                "Could not preserve ctime for existing note id=%s: %s",
+                _path_log_id(path),
+                exc,
+            )
     else:
         doc_id = "f:" + hashlib.sha256(path.encode()).hexdigest()
         existing = None
@@ -269,7 +291,8 @@ def write_note(path: str, content: str) -> None:
             "eden": {},
         }
 
-    s.put(
+    _put(
+        s,
         f"{_base()}/{requests.utils.quote(doc_id, safe='')}",
         json=doc,
     ).raise_for_status()
