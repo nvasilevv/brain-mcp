@@ -31,6 +31,10 @@ _path_index_ts: float = 0.0
 logger = logging.getLogger(__name__)
 
 
+def _path_log_id(path: str) -> str:
+    return hashlib.sha256(path.encode("utf-8")).hexdigest()[:12]
+
+
 def _session() -> requests.Session:
     s = requests.Session()
     s.auth = (settings.couchdb_user, settings.couchdb_password)
@@ -243,7 +247,11 @@ def write_note(path: str, content: str) -> None:
             old_meta = _decrypt_meta(existing.get("path", ""))
             ctime = old_meta.get("ctime", now)
         except Exception as exc:
-            logger.warning("Could not preserve ctime for existing note %s: %s", path, exc)
+            logger.warning(
+                "Could not preserve ctime for existing note id=%s: %s",
+                _path_log_id(path),
+                exc,
+            )
     else:
         doc_id = "f:" + hashlib.sha256(path.encode()).hexdigest()
         existing = None
